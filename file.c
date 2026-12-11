@@ -13,7 +13,7 @@ typedef struct FILE {
     int fd;
     unsigned rpos, wpos;
     bool err, eof;
-    FILE *next;
+    struct FILE *next;
 } FILE;
 
 FILE **global_files_list = NULL;
@@ -103,7 +103,7 @@ static inline bool file_mode_is_r(const FILE *const fp)
     if (!fp)
         return false;
 
-    return fp->mode & 0x3 == 0x0;
+    return (fp->mode & 0x3) == 0x0;
 }
 
 static inline bool file_mode_is_w(const FILE *const fp)
@@ -111,7 +111,7 @@ static inline bool file_mode_is_w(const FILE *const fp)
     if (!fp)
         return false;
 
-    return fp->mode & 0x3 == 0x1;
+    return (fp->mode & 0x3) == 0x1;
 }
 
 static inline bool file_mode_is_a(const FILE *const fp)
@@ -119,7 +119,7 @@ static inline bool file_mode_is_a(const FILE *const fp)
     if (!fp)
         return false;
 
-    return fp->mode & 0x3 == 0x2;
+    return (fp->mode & 0x3) == 0x2;
 }
 
 static inline bool file_mode_is_u(const FILE *const fp)
@@ -127,7 +127,7 @@ static inline bool file_mode_is_u(const FILE *const fp)
     if (!fp)
         return false;
 
-    return fp->mode >> 2 & 0x1 == 0x1;
+    return (fp->mode >> 2 & 0x1) == 0x1;
 }
 
 static inline bool file_can_r(const FILE *const fp)
@@ -171,7 +171,7 @@ FILE *fopen(const char *filename, const char *mode)
     }
 
     unsigned openflag = 0;
-    unsigned mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+    unsigned cmode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
 
     if (u) {
         openflag |= O_RDWR;
@@ -194,7 +194,7 @@ FILE *fopen(const char *filename, const char *mode)
     if (x)
         openflag |= O_EXCL;
 
-    int fd = open(filename, openflag, mode);
+    int fd = open(filename, openflag, cmode);
 
     if (fd == -1) {
         //perror("open");
@@ -202,7 +202,7 @@ FILE *fopen(const char *filename, const char *mode)
     }
 
     FILE *retfp = malloc(sizeof(FILE));
-    retfp->mode = u << 2 | (r ? 0x0 : w ? 0x1 ? /* a ? */ 0x2 /* : */);
+    retfp->mode = u << 2 | (r ? 0x0 : w ? 0x1 : /* a ? */ 0x2 /* : */);
     retfp->fd = fd;
     retfp->rpos = 0;
     retfp->wpos = 0;
