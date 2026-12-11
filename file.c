@@ -1,28 +1,47 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
-struct FILE {
+enum {
+    EOF = -1
+};
+
+typedef struct FILE {
     unsigned mode;
     int fd;
-    struct FILE *next;
-};
+    unsigned rpos, wpos;
+    bool err, eof;
+    FILE *next;
+} FILE;
 
 FILE **global_files_list = NULL;
 unsigned global_files_list_length = 0;
 
-void file_fp_append(FILE *fp)
+static unsigned file_fp_fd_count(int fd)
+{
+    unsigned ret = 0;
+
+    if (global_files_list_length <= fd || !global_files_list[fd])
+        return ret;
+
+    for (FILE *fp = global_files_list[fd]; fp; fp = fp->next, ret++);
+
+    return ret;
+}
+
+static int file_fp_append(FILE *fp)
 {
     if (!fp)
-        return;
+        return 1;
 
     if (global_files_list_length <= fp->fd) {
         // space not available, reallocate
         if (
             !(global_files_list = realloc(global_files_list, sizeof(FILE *) * (fp->fd + 1)))
         )
-            abort();
+            return 1;
 
         // clear newly allocated buffer
         memset(
@@ -45,17 +64,18 @@ void file_fp_append(FILE *fp)
         finalfp->next = fp;
         fp->next = NULL;
     }
+
+    return 0;
 }
 
-void file_fp_delete(FILE *fp)
+static int file_fp_delete(FILE *fp)
 {
     if (!fp)
-        return;
+        return 0;
 
-    if (!global_files_list[fp->fd]) {
+    if (!global_files_list[fp->fd])
         // an invalid fp (it does not exist)
-        abort();
-    }
+        return 1;
 
     // find node before it
     FILE *beforefp = global_files_list[fp->fd];
@@ -67,47 +87,63 @@ void file_fp_delete(FILE *fp)
         while (beforefp->next && beforefp->next != fp)
             beforefp = beforefp->next;
 
-        if (!beforefp->next) {
+        if (!beforefp->next)
             // still invalid
-            abort();
-        }
+            return 1;
 
         beforefp->next = beforefp->next->next;
     }
 
     free(fp);
+    return 0;
 }
 
-static inline bool file_is_r(const FILE *const fp)
+static inline bool file_mode_is_r(const FILE *const fp)
 {
     if (!fp)
-        return;
+        return false;
 
     return fp->mode & 0x3 == 0x0;
 }
 
-static inline bool file_is_w(const FILE *const fp)
+static inline bool file_mode_is_w(const FILE *const fp)
 {
     if (!fp)
-        return;
+        return false;
 
     return fp->mode & 0x3 == 0x1;
 }
 
-static inline bool file_is_a(const FILE *const fp)
+static inline bool file_mode_is_a(const FILE *const fp)
 {
     if (!fp)
-        return;
+        return false;
 
     return fp->mode & 0x3 == 0x2;
 }
 
-static inline bool file_is_u(const FILE *const fp)
+static inline bool file_mode_is_u(const FILE *const fp)
 {
     if (!fp)
-        return;
+        return false;
 
     return fp->mode >> 2 & 0x1 == 0x1;
+}
+
+static inline bool file_can_r(const FILE *const fp)
+{
+    if (!fp)
+        return false;
+
+    return file_mode_is_r(fp) || file_mode_is_u(fp);
+}
+
+static inline bool file_can_w(const FILE *const fp)
+{
+    if (!fp)
+        return false;
+
+    return file_mode_is_w(fp) || file_mode_is_u(fp);
 }
 
 FILE *fopen(const char *filename, const char *mode)
@@ -158,11 +194,109 @@ FILE *fopen(const char *filename, const char *mode)
     if (x)
         openflag |= O_EXCL;
 
-        int fd = open(filename, openflag,mode);
-        if(fd==-1){
-                //perror("open");
-            return NULL;
+    int fd = open(filename, openflag, mode);
+
+    if (fd == -1) {
+        //perror("open");
+        return NULL;
+    }
+
+    FILE *retfp = malloc(sizeof(FILE));
+    retfp->mode = u << 2 | (r ? 0x0 : w ? 0x1 ? /* a ? */ 0x2 /* : */);
+    retfp->fd = fd;
+    retfp->rpos = 0;
+    retfp->wpos = 0;
+
+    if (!file_fp_append(retfp))
+        abort();
+
+    return retfp;
+}
+
+int fclose(FILE *fp)
+{
+    if (!fp)
+        return EOF;
+
+    int fd = fp->fd;
+
+    if (file_fp_delete(fp))
+        abort();
+
+    if (!file_fp_fd_count(fd))
+        close(fd);
+
+    return 0;
+}
+
+int feof(const FILE *const fp)
+{
+    return fp->eof;
+}
+
+int ferror(const FILE *const fp)
+{
+    return fp->err;
+}
+
+unsigned fread(void *ptr, unsigned size, unsigned count, FILE *fp)
+{
+    if (!fp || !file_can_r(fp))
+        return 0;
+
+    unsigned char *cptr = ptr;
+
+    for (unsigned i = 0; i < count; i++) {
+        int readsize = read(fp->fd, cptr, size);
+
+        switch (readsize) {
+            case -1:
+                // error
+                fp->err = true;
+                return i;
+
+            case 0:
+                // eof
+                fp->eof = true;
+                return i;
+
+            default:
+                cptr += readsize;
+                fp->rpos += readsize;
+                break;
         }
-        FILE *retfp = malloc(sizeof(FILE));
-        retfp
+    }
+
+    return count;
+}
+
+unsigned fwrite(const void *ptr, unsigned size, unsigned count, FILE *fp)
+{
+    if (!fp || !file_can_w(fp))
+        return 0;
+
+    const unsigned char *cptr = ptr;
+
+    for (unsigned i = 0; i < count; i++) {
+        int writesize = write(fp->fd, cptr, size);
+
+        switch (writesize) {
+            case -1:
+                // error
+                fp->err = true;
+                return i;
+
+            case 0:
+                // eof
+                fp->eof = true;
+                return i;
+
+            default:
+                cptr += writesize;
+                fp->wpos += writesize;
+                break;
+        }
+    }
+
+    return count;
 }
