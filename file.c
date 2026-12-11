@@ -70,6 +70,15 @@ static int file_fp_append(FILE *fp)
 
 static int file_fp_delete(FILE *fp)
 {
+    if (file_fp_delete_no_free(fp))
+        return 1;
+
+    free(fp);
+    return 0;
+}
+
+static int file_fp_delete_no_free(FILE *fp)
+{
     if (!fp)
         return 0;
 
@@ -94,7 +103,6 @@ static int file_fp_delete(FILE *fp)
         beforefp->next = beforefp->next->next;
     }
 
-    free(fp);
     return 0;
 }
 
@@ -204,13 +212,86 @@ FILE *fopen(const char *filename, const char *mode)
     FILE *retfp = malloc(sizeof(FILE));
     retfp->mode = u << 2 | (r ? 0x0 : w ? 0x1 : /* a ? */ 0x2 /* : */);
     retfp->fd = fd;
-    retfp->rpos = 0;
-    retfp->wpos = 0;
+    retfp->rpos = retfp->wpos = 0;
+    retfp->err = retfp->eof = false;
 
-    if (!file_fp_append(retfp))
+    if (file_fp_append(retfp))
         abort();
 
     return retfp;
+}
+
+FILE *freopen(const char *filename, const char *mode, FILE *stream)
+{
+    bool r = strchr(mode, 'r');
+    bool w = strchr(mode, 'w');
+    bool a = strchr(mode, 'a');
+    bool u = strchr(mode, 'u');
+    bool x = strchr(mode, 'x');
+
+    if (strspn(mode, "rwa+xbt") != strlen(mode)) {
+        // fprintf(stderr,"invalid mode specification");
+        return NULL;
+    }
+
+    switch (r << 2 | w << 1 | a) {
+        case 4:
+        case 2:
+        case 1:
+            break;
+
+        default:
+            //fprintf(stderr,"exactly only one of r and w and a must exist");
+            return NULL;
+    }
+
+    unsigned openflag = 0;
+    unsigned cmode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+
+    if (u) {
+        openflag |= O_RDWR;
+
+        if (w)
+            openflag |= O_CREAT | O_TRUNC;
+
+        else if (a)
+            openflag |= O_CREAT | O_APPEND;
+
+    } else if (r)
+        openflag |= O_RDONLY;
+
+    else if (w)
+        openflag |= O_WRONLY | O_CREAT | O_TRUNC;
+
+    else if (a)
+        openflag |= O_WRONLY | O_CREAT | O_APPEND;
+
+    if (x)
+        openflag |= O_EXCL;
+
+    int fd = open(filename, openflag, cmode);
+
+    if (fd == -1) {
+        //perror("open");
+        return NULL;
+    }
+
+    // this func depends on fp->fd, so do not modify its info for now
+    if (file_fp_delete_no_free(fp))
+        abort();
+
+    if (!file_fp_fd_count(fp->fd))
+        close(fd);
+
+    fp->mode = u << 2 | (r ? 0x0 : w ? 0x1 : /* a ? */ 0x2 /* : */);
+    fp->fd = fd;
+    fp->rpos = fp->wpos = 0;
+    fp->err = fp->eof = false;
+
+    if (file_fp_append(fp))
+        abort();
+
+    return fp;
 }
 
 int fclose(FILE *fp)
